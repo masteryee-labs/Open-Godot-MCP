@@ -14,7 +14,7 @@ from ..context import ServerContext
 def register_prompts(mcp: FastMCP, ctx: ServerContext) -> None:
     @mcp.prompt()
     def playtest(scene: str = "", frozen: bool = True) -> str:
-        """Complete deterministic playtest workflow.
+        """Complete playtest workflow (interactive UI driving + deterministic mode).
 
         Args:
             scene: res:// path to test scene, or "" for current editor scene.
@@ -22,62 +22,111 @@ def register_prompts(mcp: FastMCP, ctx: ServerContext) -> None:
         """
         scene_arg = f'"{scene}"' if scene else ""
         mode = "frozen=true" if frozen else "frozen=false"
-        return f"""# Deterministic Playtest Workflow
+        return f"""# Playtest Workflow (Interactive + Deterministic)
 
-You are about to run a deterministic playtest of the game. Follow these steps:
+You are about to playtest the running game end-to-end. Two complementary modes:
 
-1. **Start the game in deterministic mode**:
-   ```
-   godot_game play scene={scene_arg} {mode}
-   ```
-   Wait for runtime_ready=true. If false, poll godot_game status.
+- **A. Interactive UI driving** (anything a real player does: click buttons, drag items, type text) — recipes below.
+- **B. Deterministic mode** (freeze/step_until/digest) — for precise timing and logic verification.
 
-2. **Set up the test scene** (if needed):
-   ```
-   godot_exec eval code="Player.add_to_group('mcp_watch')"
-   ```
-   Use eval to grant items, skip to levels, spawn test entities.
+## A. Interactive UI driving
 
-3. **Step until a condition is met**:
-   ```
-   godot_game_time step_until condition="Player.is_on_floor()" timeout_ms=5000
-   ```
+Every tool takes `(action, params)`. Never screenshot-hunt buttons: UI positions are authored in the
+`.tscn` files, so resolve the node path to live coordinates with eval and inject input there.
+Screenshots are fallback / final visual verification only.
 
-4. **Observe state (cheap, no screenshot)**:
-   ```
-   godot_runtime_state digest
-   ```
-   Check positions, health, velocity via JSON — saves vision tokens.
+### Session start
 
-5. **Inject input at precise times**:
-   ```
-   godot_game_time step ms=500 inputs=[
-     {{type: "action", action: "move_right", pressed: true, at_ms: 0}},
-     {{type: "action", action: "jump", pressed: true, at_ms: 200}}
-   ]
-   ```
+1. `godot_health check` first. On BRIDGE_NOT_CONNECTED, launch the editor (the bridge auto-loads with it).
+2. `godot_editor_edit open_scene` takes `params: {{"path": ...}}` (NOT `scene`); only `godot_game play` takes `scene`.
+   Always pass `play scene={scene_arg} {mode}` explicitly — never rely on whatever scene is open.
+   Wait for `runtime_ready=true` (else poll `godot_game status`); never issue an eval in the same execute block as
+   `play` (it races the attach — read `status` first), and after a sector/level launch wait/poll before UI evals.
+   A restarted game is UNPAUSED and advances while you compose calls — wait until the loop actually pumps
+   (`Engine.get_process_frames() > 0`, poll) before the first input, and pause before step/load measurements.
+3. Verify the expected in-world state before driving input (e.g. menu hidden + player node exists), pid-stamped
+   (see Standing rules). Logs: `godot_log get` / `godot_log errors`.
 
-6. **Verify the result**:
-   ```
-   godot_runtime_state digest
-   ```
-   Compare before/after to confirm the expected change occurred.
+### CLICK <node_path> — exactly two calls, no variations
 
-7. **Screenshot only if visual confirmation is needed**:
-   ```
-   godot_screenshot game max_width=1280 format="jpeg" quality=70
-   ```
+1. `godot_exec` `eval`: `var p = (get_node("<node_path>") as Control).get_global_rect().get_center(); return {{"x": int(p.x), "y": int(p.y)}}`
+   (Non-Control nodes: `(n as Node2D).get_global_position()` instead. Return a flat `{{"x","y"}}` dict — raw
+   Vector2 corrupts over the bridge. Never hardcode coordinates.)
+2. `godot_input` `sequence` — ONE call, press+release (default `frame_delay: 1` is what makes it land):
+   `params: {{"steps": [{{"type": "mouse_button", "params": {{"button": "MOUSE_BUTTON_LEFT", "pressed": true, "position": {{"x": X, "y": Y}}, "coords": "viewport"}}}}, {{"type": "mouse_button", "params": {{"button": "MOUSE_BUTTON_LEFT", "pressed": false, "position": {{"x": X, "y": Y}}, "coords": "viewport"}}}}]}}`
+   Do NOT split into separate press/release calls. Always `coords: "viewport"`.
+   Menu walks go one click per execute round-trip while a submenu fades — a returned `ok` does not prove the click
+   landed; probe the expected dialog/submenu node before the next click.
 
-8. **Stop the game**:
-   ```
-   godot_game stop
-   ```
+### HOVER <node_path>
+
+`godot_input mouse_motion` to the rect center → NEXT call, eval `get_tree().root.gui_get_hovered_control()`
+and confirm it is the target (or its child). Never `get_viewport().get_mouse_position()` (reads the real OS cursor).
+
+### DRAG <pathA> -> <pathB>
+
+1. `mouse_motion` to A center. 2. `mouse_button` left press at A. 3. `mouse_motion` to B center WITH
+   `button_mask: ["MOUSE_BUTTON_LEFT"]` (this is what crosses the drag-start threshold) — verify
+   `get_tree().root.gui_is_dragging()`. 4. `mouse_button` left release at B.
+
+### PRESS / HOLD / TYPE
+
+- PRESS `<key>`: `godot_input key` press+release. Plain names (`Tab`, `E`, `Up`) — NOT `KEY_TAB` (silently no-ops).
+- HOLD `<key>`: press `pressed:true` → sleep locally (game keeps simulating) → release. Always re-read state after
+  (closed-loop); never assume a hold duration landed an exact angle/distance. `sequence frame_delay` counts PROCESS frames (wall time), not sim ticks — for exact ticks drive paused + step.
+- WHEEL: no wheel action exists — push InputEventMouseButton WHEEL_UP/DOWN (pressed=true, factor=1.0, position set) through the viewport in eval.
+- TYPE `<path> <text>`: NEVER `godot_input text` (broken: the runtime reuses one InputEventKey for press+release, the engine discards it and the field stays empty). Instead push a FRESH InputEventKey down+up per char in eval, or set `field.text` + emit its `text_changed` signal then click OK with real mouse input.
+
+### Standing rules
+
+- Runtime tools (`godot_exec`/`godot_input`/`godot_runtime_state`/`godot_screenshot`/`godot_game_time`/`godot_profiler`)
+  target instance 1 unless `params: {{"instance": N}}`. `godot_game instances` lists them (pid, launch args, ready).
+  Drive instances sequentially, never batched. Pids change across `stop`/`play` — re-establish assumed state.
+- Prove routing with a pid stamp: include `OS.get_process_id()` in verification evals vs `godot_game instances`.
+- Drive closed-loop, never by wall-clock dead-reckoning. Injected input dispatches NEXT frame — verify in a follow-up call.
+- `sequence` timeout while plain `eval` still answers = stalled frame loop (sequence awaits `process_frame`; eval uses
+  the debugger channel). Diagnose: read `Engine.get_process_frames()` twice (`Time.get_ticks_msec()` delta proves the
+  process is alive); if frozen, check `godot_debugger sessions` — an errored/timed-out eval trips break-on-error.
+  Fix: `godot_game stop` + `play` (`resume` re-breaks / no-ops).
+- Screenshots that never change: `Engine.get_frames_drawn()` pinned while `Time.get_ticks_msec()` advances usually means render
+  is frozen — BUT for the editor-embedded game a pinned counter proves nothing either way (seen pinned at 2 with live captures, and stale boot-menu captures with healthy status fps): cross-check capture content against structured state. Call `get_window().grab_focus()` (not deprecated `move_to_foreground()`).
+- No `for`/`while` in eval (timeouts) — use `map`/`filter` or single-node access; scope `find_children` narrowly and
+  slice results. Known-timeout bodies: `campaign_views_json`, `MindRender.get_stats()` (sector loaded), `tile_blocks()` + loop, `JSON.parse_string(get_state_json())` + filter, lambdas over mixed rows, for-loops over dialog children — query one known node per eval and prefer a single statement; a statement-level if/for that mutates can pin. Keep every `var` at the top level (nested `var` in `if` errors). A method the node does not expose (wrong facade, removed fn) errors and pins like any bad body, and Rust `pub fn` without `#[func]` is not eval-reachable — check `has_method`/the exposing class first; read hover from `get_tree().root` (not `get_viewport()`). Only autoload
+  singletons resolve as bare identifiers in an eval body (scene nodes need `get_node("/root/...")`); never block the
+  main thread with `OS.delay_msec` (wait between calls); a missing Dictionary key or null deref pins like any bad body;
+  `section_json` is also a known-timeout body; a null result with `ok: true` means the body errored.
+  Budget is 15 s and a timed-out call keeps running and blocks later evals — chunk big steps and poll. An eval TIMEOUT usually means the body errored — check `godot_log errors` before retrying.
+  Never `await` inside an eval body, and never return multi-MB state dumps through the bridge (stash with `set_meta`,
+  read slices with `String.find/substr`). Avoid touching `MeshInstance3D.mesh` in eval. C# props via `get()`/`set()`
+  (e.g. `rig.get("PitchDegrees")`).
+- After a discrete press/release, flush with `Input.flush_buffered_events()` in an eval and assert the target state in
+  that same eval — an unflushed click sits in the input buffer and looks like a dead UI. A world press inside a visible
+  STOP-filter Control is dropped (known traps: paused banner at viewport center, HUD hints full-screen panel, LoadingLayer loading overlay — check `io_pending`/step to drain; it also eats keyboard toggles like Escape, wait for it to hide before pausing/opening dialogs; an OverlayLayer fragment Button can hover yet never activate — fallback is emitting `pressed`); probe `gui_get_hovered_control()` before suspecting the input path.
+- Dialog/host facades: calling back into a host facade while it is mid-build (dialog open/close, `shown()` callbacks) can
+  panic "already bound" and wedge the UI — settle a beat after dialog transitions, defer callbacks, read the node's
+  `visible` instead; mirrored/derived state (HUD JSON) can lag 1-2 pumps — re-probe before concluding an event never fired.
+- World input goes through `godot_input` only (synthetic `push_input` drives Control clicks, not the world placement path);
+  before world input check no dialog lingers over the world and the sim is not paused; park a window-edge OS pointer and
+  re-center before resolving world coordinates (edge-pan cameras drift every frame); resolve rects in a later call —
+  layout settles late, so poll the rect until it repeats before clicking.
+- When a recipe fails, check in order: (1) target + parent chain `visible`, (2) `gui_get_hovered_control()` after a
+  motion to the same point, (3) `godot_log errors`, (4) only then `godot_screenshot game`.
+
+## B. Deterministic verification
+
+1. `godot_exec eval code="Player.add_to_group('mcp_watch')"` — set up scene (grant items, skip levels, spawn entities).
+2. `godot_game_time step_until condition="Player.is_on_floor()" timeout_ms=5000` — wait for a condition.
+3. `godot_runtime_state digest` — cheap JSON observation (positions/health/velocity). Prefer over screenshots.
+4. Timed input: `godot_game_time step ms=500 inputs=[{{type: "action", action: "move_right", pressed: true, at_ms: 0}}, {{type: "action", action: "jump", pressed: true, at_ms: 200}}]`
+5. Re-`digest` and compare before/after. Screenshot (`game max_width=1280 format="jpeg" quality=70`) only for visual bugs.
+6. `godot_game stop` when done.
 
 **Key rules**:
 - Always check `ok` field in responses.
 - Use digest (JSON) over screenshots for logic bugs — saves 90% tokens.
-- Mouse coordinates are ACTUAL window pixels — call godot_game status for viewport_size first.
+- `coords: "viewport"` with eval-resolved coordinates; never hardcode window pixels.
 - resume (pause system) != unfreeze (time_scale). Use unfreeze to exit deterministic mode.
+- Full guide: Docs/03-Realtime-Testing/Interactive-Playtest.md
 """
 
     @mcp.prompt()
