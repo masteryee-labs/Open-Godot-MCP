@@ -226,4 +226,5 @@ class _EditorLogger extends Logger:
 			msg = "%s at %s:%d" % [function, file.get_file(), line]
 		if msg.is_empty():
 			return
-		_bridge.add_log("error", "editor", msg.strip_edges())
+		var level := "warning" if _error_type == 1 else "error"
+		_bridge.add_log(level, "editor", msg.strip_edges())

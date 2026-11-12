@@ -96,7 +96,7 @@ func _status() -> Dictionary:
 	# the game isn't connected so `status` still works as a liveness probe.
 	if dbg_ready and _bridge:
 		var dbg: EditorDebuggerPlugin = _bridge.get_debugger()
-		var snap: Dictionary = await dbg.call_runtime("profiler", {"action": "snapshot"})
+		var snap: Dictionary = await dbg.call_runtime("profiler", {"action": "snapshot"}, 0.5)
 		if snap.get("ok", false):
 			result["fps"] = int(snap.get("fps", 0))
 			result["process_time_ms"] = float(snap.get("process_time", 0.0))

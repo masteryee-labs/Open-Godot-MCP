@@ -43,7 +43,7 @@ signal _game_hello()
 
 
 func _has_capture(prefix: String) -> bool:
-	return prefix == CAPTURE_PREFIX or prefix == "console" or prefix == "stack_dump" or prefix == "stack_frame_vars" or prefix == "evaluated"
+	return prefix == CAPTURE_PREFIX or prefix == "console" or prefix == "error" or prefix == "stack_dump" or prefix == "stack_frame_vars" or prefix == "evaluated"
 
 
 func _setup_session(session_id: int) -> void:
@@ -197,6 +197,16 @@ func _capture(message: String, data: Array, session_id: int) -> bool:
 				else:
 					printerr("[MCP] console:warning but _bridge is null")
 			return true
+		"error":
+			if data.size() > 0:
+				var err_str: String = str(data)
+				if data.size() >= 8:
+					err_str = "%s:%s @ %s(): %s" % [str(data[5]), str(data[6]), str(data[4]), str(data[7])]
+				var is_warning: bool = (data.size() >= 9 and int(data[8]) == 1)
+				var lvl: String = "warning" if is_warning else "error"
+				if _bridge:
+					_bridge.add_log(lvl, "game", err_str)
+			return true
 		"stack_dump":
 			_debug_msg_buffer.append({"message": "stack_dump", "data": data})
 			return true
@@ -227,18 +237,9 @@ func clear_debug_messages() -> void:
 
 func _first_active_session() -> EditorDebuggerSession:
 	var sessions := get_sessions()
-	# Prefer the tracked game session; fall back to any active session
-	# that isn't the editor self-session.
-	if _game_session_id >= 0:
-		var s := get_session(_game_session_id)
+	for i in range(sessions.size() - 1, -1, -1):
+		var s = sessions[i]
 		if s is EditorDebuggerSession and s.is_active():
-			return s
-	for s in sessions:
-		if s is EditorDebuggerSession and s.is_active():
-			# Skip the editor self-session — it has no game-side capture.
-			# We can't compare by id here because get_sessions doesn't
-			# expose ids; rely on _game_session_id having been set by
-			# _setup_session for the real game session.
 			return s
 	return null
 
