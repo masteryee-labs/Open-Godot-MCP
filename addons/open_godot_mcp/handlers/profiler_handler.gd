@@ -16,7 +16,7 @@ var _bridge: Node
 func handle(tool: String, action: String, params: Dictionary) -> Dictionary:
 	match action:
 		"snapshot":
-			return await _call_runtime("snapshot", {})
+			return await _call_runtime("snapshot", params)
 		"series":
 			return await _call_runtime("series", params)
 		"spikes":
