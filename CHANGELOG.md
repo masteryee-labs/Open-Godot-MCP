@@ -3,6 +3,28 @@
 All notable changes to Open Godot MCP are documented here.
 One entry per release. Version truth = git history + this file.
 
+## [0.1.11] — 2026-12-30
+
+### Added
+
+- **Multi-instance PIE 支援**：支援 Godot「Debug → Run Multiple Instances」，`godot_game` 新增 `instances` action 列出執行中的遊戲實例（`pid`、`args`、`ready`）；各 runtime 工具與 `godot_log get` 支援選填 `params.instance`（1-based 啟動順序，省略/0 預設第一個實例）。（感謝 @notnilcn PR #1）
+- **滑鼠絕對座標與 `coords: "viewport"` 換算**：`godot_input mouse_motion` 支援絕對 `position`（自動計算 `relative` 供拖曳門檻觸發）；`mouse_button` / `mouse_motion` 支援 `coords: "viewport"` 自動換算設計解析度到視窗像素座標。
+- **`sync_state` 容差與崩潰診斷**：`godot_network sync_state` 新增可選 `tolerance` 參數（預設 `1e-4`），支援遞迴浮點容差比對並排除 `bool` 誤等於數字；獨立遊戲行程的 `stderr` 改導向含 PID 的暫存 log 檔（`terminate()` 時僅清掉 0-byte 空檔）。（感謝 @wgt19861219 Issue #2）
+
+### Fixed
+
+- **編輯器截圖 viewport 修復**：`screenshot_handler.gd` 改用 `EditorInterface.get_editor_viewport_3d()` / `get_editor_viewport_2d()`，修正 `get_editor_main_screen()`（`VBoxContainer`）呼叫 `get_texture()` 報錯導致 fallback 失效的問題。
+- **FastMCP 工具參數型別標註修復**：`tools/_helpers.py` 新增 `coerce_params()` 相容 JSON 字串參數，並在 `functools.wraps` 後還原明確簽名標註。
+- **`godot_game status` 與 `godot_profiler snapshot` 修復**：viewport 查詢補上明確 `return` 並回傳 `window_size`/`input_scale`（保留 `0.5s` 逾時）；`profiler_handler.gd` 修正 `snapshot` 漏傳 `params`。
+- **`_input_text` 事件重用修復**：為每個字元的按下與放開建立獨立 `InputEventKey`，避免事件互相覆蓋。
+- **`_mcp_state()` 編碼與非有限浮點防護**：`_digest()` 對 `_mcp_state()` 回傳值套用 `VariantCodec.encode_variant()`；`variant_codec.gd` 新增 `_safe_float()` 將 `NaN`/`INF` 轉為 `null`。
+- **Debugger ready race 與 `null` 防護**：`mcp_debugger_plugin.gd` 避免 `session.started` 覆蓋已先抵達的 `ogm:hello` 就緒狀態，並防護 `params.instance` 為 `null`。
+- **CI lint 修復**：整理 `tests/test_game_instance_routing.py` import 排序，讓 CI（Python 3.11–3.13）全綠通過。
+
+### Tests
+
+- 新增 `tests/test_sync_state.py`（8 個測試）：涵蓋受控浮點微差、`int`/`float`、`bool`、`NaN`/`±inf`、巢狀 `dict`/`list`、退化字串與非法 `tolerance` 驗證。
+
 ## [0.1.10] — 2026-07-23
 
 ### Fixed
