@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from open_godot_mcp.context import ServerContext, _RUNTIME_TOOLS
+from open_godot_mcp.context import _RUNTIME_TOOLS, ServerContext
 from open_godot_mcp.game_instance_manager import GameInstance, GameInstanceManager
 from open_godot_mcp.utils.error_codes import ok
 
@@ -125,9 +125,10 @@ def test_clear_active_resets_active_id():
 
 
 def test_switch_to_editor_clears_active():
-    from open_godot_mcp.tools.network import register_network_tools
-    from open_godot_mcp.context import ServerContext
     from fastmcp import FastMCP
+
+    from open_godot_mcp.context import ServerContext
+    from open_godot_mcp.tools.network import register_network_tools
 
     ctx = ServerContext()
     mgr = ctx.game_instance_manager
