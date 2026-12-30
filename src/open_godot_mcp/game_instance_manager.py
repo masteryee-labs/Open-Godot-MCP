@@ -216,7 +216,9 @@ class GameInstanceManager:
         if scene:
             cmd.append(scene)
 
-        stderr_path = str(Path(tempfile.gettempdir()) / f"open_godot_mcp_{inst_id}_{game_port}.stderr.log")
+        stderr_path = str(
+            Path(tempfile.gettempdir()) / f"open_godot_mcp_{os.getpid()}_{inst_id}_{game_port}.stderr.log"
+        )
         try:
             with open(stderr_path, "wb") as stderr_file:
                 proc = subprocess.Popen(
@@ -296,6 +298,13 @@ class GameInstanceManager:
                 except subprocess.TimeoutExpired:
                     inst.process.kill()
             except (OSError, subprocess.SubprocessError):
+                pass
+        if inst.stderr_path:
+            try:
+                p = Path(inst.stderr_path)
+                if p.exists() and p.stat().st_size == 0:
+                    p.unlink()
+            except OSError:
                 pass
         del self._instances[instance_id]
         if self._active_id == instance_id:

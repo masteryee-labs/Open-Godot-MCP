@@ -128,8 +128,7 @@ func _status(params: Dictionary) -> Dictionary:
 		# Viewport/window geometry from the game's root viewport via exec.
 		# NOTE: eval only produces a value for code with an explicit `return` --
 		# a bare expression yields null, which used to drop viewport_size from
-		# every status response. Keep the `return` and the flat int payload
-		# (Vector2/Vector2i do not survive the bridge as {x, y} reliably).
+		# every status response.
 		var vp: Dictionary = await dbg.call_runtime("exec", {
 			"action": "eval",
 			"instance": instance,

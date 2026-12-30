@@ -72,7 +72,9 @@ func _setup_session(session_id: int) -> void:
 func _track_session(session_id: int) -> void:
 	if not _game_sessions.has(session_id):
 		_game_sessions.append(session_id)
-	_session_ready[session_id] = false
+	# Preserve true if ogm:hello already arrived before session.started fired.
+	if not _session_ready.has(session_id):
+		_session_ready[session_id] = false
 
 
 func _on_session_started(session_id: int) -> void:
@@ -190,7 +192,8 @@ func _is_session_ready(session_id: int) -> bool:
 ## here and never reaches the game.
 func call_runtime(method: String, params: Dictionary = {}, timeout_sec: float = DEFAULT_TIMEOUT_SEC, instance: int = 0) -> Dictionary:
 	if instance == 0:
-		instance = int(params.get("instance", 0))
+		var raw_instance: Variant = params.get("instance", 0)
+		instance = int(raw_instance) if raw_instance != null else 0
 	params = params.duplicate()
 	params.erase("instance")
 	var resolved := _resolve_session(instance)
