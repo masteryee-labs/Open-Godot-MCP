@@ -614,8 +614,8 @@ func _digest(params: Dictionary) -> Dictionary:
 		for node in get_tree().get_nodes_in_group(group):
 			var path := str(node.get_path())
 			if node.has_method("_mcp_state"):
-				var state: Dictionary = node._mcp_state()
-				nodes[path] = state
+				var state: Variant = node._mcp_state()
+				nodes[path] = _VC.encode_variant(state)
 			else:
 				var props := {}
 				if include_props.is_empty():

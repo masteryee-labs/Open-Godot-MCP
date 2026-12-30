@@ -17,18 +17,46 @@ from __future__ import annotations
 import asyncio
 import csv
 import logging
+import math
 import os
 import shutil
 import signal
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .bridge import BridgeClient
 from .utils.error_codes import fail, ok
 from .utils.port_resolver import DEFAULT_GAME_PORT, resolve_port
 
 log = logging.getLogger(__name__)
+
+DEFAULT_SYNC_TOLERANCE = 1e-4
+
+
+def values_equal(a: Any, b: Any, tolerance: float = DEFAULT_SYNC_TOLERANCE) -> bool:
+    """Compare two JSON-decoded state values with component-wise float tolerance.
+
+    Handles dicts and lists recursively so encoded Godot types (e.g.
+    ``{"x": ..., "y": ...}``) compare component-by-component instead of failing
+    on negligible physics/network drift. Excludes ``bool`` from numeric equality
+    so ``True`` never matches ``1`` or ``1.0``.
+    """
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        if a == b:
+            return True  # Short-circuit exact match (including ±inf)
+        if math.isnan(a) or math.isnan(b):
+            return False
+        return abs(float(a) - float(b)) <= tolerance
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(values_equal(a[k], b[k], tolerance) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(values_equal(x, y, tolerance) for x, y in zip(a, b, strict=True))
+    return bool(a == b)
 
 
 def _read_enet_port(project_path: Path) -> int | None:
@@ -68,6 +96,7 @@ class GameInstance:
     process: subprocess.Popen | None = None
     active: bool = False
     connected: bool = False
+    stderr_path: str | None = None
 
 
 class GameInstanceManager:
@@ -102,6 +131,7 @@ class GameInstanceManager:
                     "connected": inst.bridge.connected,
                     "game_port": inst.game_port,
                     "active": inst.active,
+                    "stderr_log": inst.stderr_path,
                 }
             )
         return out
@@ -186,13 +216,15 @@ class GameInstanceManager:
         if scene:
             cmd.append(scene)
 
+        stderr_path = str(Path(tempfile.gettempdir()) / f"open_godot_mcp_{inst_id}_{game_port}.stderr.log")
         try:
-            proc = subprocess.Popen(
-                cmd,
-                env=env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            with open(stderr_path, "wb") as stderr_file:
+                proc = subprocess.Popen(
+                    cmd,
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr_file,
+                )
         except OSError as e:
             return fail("INTERNAL_ERROR", f"Failed to launch Godot: {e}")
 
@@ -206,20 +238,26 @@ class GameInstanceManager:
             args=args,
             bridge=bridge,
             process=proc,
+            stderr_path=stderr_path,
         )
         self._instances[inst_id] = inst
         self._mark_active(inst_id)
 
         # Connect in background — game needs time to start
         asyncio.create_task(self._connect_when_ready(inst))
-        return ok(instance_id=inst_id, game_port=game_port)
+        return ok(instance_id=inst_id, game_port=game_port, stderr_log=stderr_path)
 
     async def _connect_when_ready(self, inst: GameInstance, max_wait: float = 30.0) -> None:
         """Poll the game's WS port until the runtime autoload server is up."""
         deadline = asyncio.get_event_loop().time() + max_wait
         while asyncio.get_event_loop().time() < deadline:
             if inst.process and inst.process.poll() is not None:
-                log.warning("Game process exited before WS came up (instance %s)", inst.instance_id)
+                log.warning(
+                    "Game process exited before WS came up (instance %s, code %s, stderr: %s)",
+                    inst.instance_id,
+                    inst.process.returncode,
+                    inst.stderr_path,
+                )
                 return
             if await inst.bridge.connect():
                 inst.connected = True
@@ -266,12 +304,22 @@ class GameInstanceManager:
                 self._mark_active(self._active_id)
         return ok()
 
-    async def sync_state(self, instance_ids: list[str] | None = None) -> dict:
+    async def sync_state(
+        self,
+        instance_ids: list[str] | None = None,
+        tolerance: float = DEFAULT_SYNC_TOLERANCE,
+    ) -> dict:
         """Compare runtime state across game instances.
 
         Calls godot_runtime_state digest on each instance and compares
-        the mcp_watch nodes. Returns per-node sync status.
+        the mcp_watch nodes with component-wise floating-point tolerance.
+        Returns per-node sync status.
         """
+        if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)):
+            return fail("INVALID_ARGUMENT", f"tolerance must be a non-negative number, got {tolerance!r}")
+        tol = float(tolerance)
+        if not math.isfinite(tol) or tol < 0:
+            return fail("INVALID_ARGUMENT", f"tolerance must be a finite non-negative number, got {tolerance!r}")
         if instance_ids is None:
             instance_ids = list(self._instances.keys())
         if len(instance_ids) < 2:
@@ -309,16 +357,16 @@ class GameInstanceManager:
                     "properties": val,
                     "in_sync": False,
                 })
-            # Compare: all non-None values must be equal
+            # Compare: all non-None values must be equal within float tolerance
             non_none = [v["properties"] for v in values if v["properties"] is not None]
-            in_sync = len(non_none) > 0 and all(v == non_none[0] for v in non_none)
+            in_sync = len(non_none) > 0 and all(values_equal(v, non_none[0], tol) for v in non_none)
             if not in_sync:
                 all_in_sync = False
             for v in values:
                 v["in_sync"] = in_sync
             sync_results.extend(values)
 
-        return ok(all_in_sync=all_in_sync, sync=sync_results)
+        return ok(all_in_sync=all_in_sync, sync=sync_results, tolerance=tol)
 
     async def shutdown_all(self) -> None:
         for inst_id in list(self._instances.keys()):

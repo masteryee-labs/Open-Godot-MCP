@@ -31,7 +31,7 @@ def register_network_tools(mcp: FastMCP, ctx: ServerContext) -> None:
         mcp,
         ctx,
         "godot_network",
-        "Multiplayer game testing. Actions: launch_instance(role,scene?,args?),list_instances,switch,terminate,simulate_peer,network_condition,sync_state,rpc_call. For the runtime actions against the PIE game, params.instance=N (1-based, godot_game instances lists them) targets one editor-run instance; default is the first.",
+        "Multiplayer game testing. Actions: launch_instance(role,scene?,args?),list_instances,switch,terminate,simulate_peer,network_condition,sync_state(instances?,tolerance?),rpc_call. For the runtime actions against the PIE game, params.instance=N (1-based, godot_game instances lists them) targets one editor-run instance; default is the first.",
     )
     async def godot_network(action: str, params: dict | None = None) -> dict:
         params = params or {}
@@ -78,7 +78,8 @@ def register_network_tools(mcp: FastMCP, ctx: ServerContext) -> None:
 
         elif action == "sync_state":
             instances = params.get("instances")
-            return await mgr.sync_state(instances)
+            tolerance = params.get("tolerance", 1e-4)
+            return await mgr.sync_state(instances, tolerance=tolerance)
 
         elif action in ("simulate_peer", "network_condition", "rpc_call"):
             blocked = guard_write(ctx)

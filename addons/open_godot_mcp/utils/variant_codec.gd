@@ -9,27 +9,33 @@
 
 class_name VariantCodec
 
+static func _safe_float(x: float) -> Variant:
+	return x if is_finite(x) else null
+
+
 # ---- encode: Godot Variant -> JSON-safe ----
 
 static func encode_variant(v: Variant) -> Variant:
 	var t := typeof(v)
 	match t:
-		TYPE_NIL, TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING:
+		TYPE_NIL, TYPE_BOOL, TYPE_INT, TYPE_STRING:
 			return v
+		TYPE_FLOAT:
+			return _safe_float(v)
 		TYPE_VECTOR2:
-			return {"x": v.x, "y": v.y}
+			return {"x": _safe_float(v.x), "y": _safe_float(v.y)}
 		TYPE_VECTOR2I:
 			return {"x": v.x, "y": v.y}
 		TYPE_VECTOR3:
-			return {"x": v.x, "y": v.y, "z": v.z}
+			return {"x": _safe_float(v.x), "y": _safe_float(v.y), "z": _safe_float(v.z)}
 		TYPE_VECTOR3I:
 			return {"x": v.x, "y": v.y, "z": v.z}
 		TYPE_VECTOR4:
-			return {"x": v.x, "y": v.y, "z": v.z, "w": v.w}
+			return {"x": _safe_float(v.x), "y": _safe_float(v.y), "z": _safe_float(v.z), "w": _safe_float(v.w)}
 		TYPE_VECTOR4I:
 			return {"x": v.x, "y": v.y, "z": v.z, "w": v.w}
 		TYPE_COLOR:
-			return {"r": v.r, "g": v.g, "b": v.b, "a": v.a}
+			return {"r": _safe_float(v.r), "g": _safe_float(v.g), "b": _safe_float(v.b), "a": _safe_float(v.a)}
 		TYPE_RECT2:
 			return {"x": v.position.x, "y": v.position.y, "width": v.size.x, "height": v.size.y}
 		TYPE_RECT2I:
