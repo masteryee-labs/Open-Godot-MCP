@@ -14,7 +14,10 @@ from open_godot_mcp import agnes_config as ac
 from open_godot_mcp.context import ServerContext
 from open_godot_mcp.tools import _helpers as helpers_mod
 from open_godot_mcp.tools import agnes as agnes_mod
+from open_godot_mcp.tools import asset as asset_mod
+from open_godot_mcp.tools import batch as batch_mod
 from open_godot_mcp.tools import export as export_mod
+from open_godot_mcp.tools import filesystem as filesystem_mod
 from open_godot_mcp.tools import nvidia as nvidia_mod
 
 
@@ -33,8 +36,13 @@ def isolated_config(tmp_path, monkeypatch):
     return cfg_path
 
 
-def _make_fake_bridge(project_path: Path):
-    return SimpleNamespace(info=SimpleNamespace(project_path=str(project_path)))
+def _make_fake_bridge(project_path: Path, screenshot_dir: Path | None = None):
+    return SimpleNamespace(
+        info=SimpleNamespace(
+            project_path=str(project_path),
+            screenshot_dir=str(screenshot_dir) if screenshot_dir else "",
+        )
+    )
 
 
 def test_check_path_fails_closed_without_allowed_or_project(tmp_path):
@@ -205,6 +213,93 @@ def test_export_blocks_outside_dest_without_creating_dirs(tmp_path):
     assert not outside_dir.exists()
 
 
+def test_check_path_empty_allowed_paths_denies_all(tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    inside = project / "shot.png"
+    ctx = ServerContext(allowed_paths=[])
+    with patch.object(ctx, "bridge", return_value=_make_fake_bridge(project)):
+        err = ctx.check_path(str(inside))
+    assert err is not None
+    assert err["ok"] is False
+    assert err["error"]["code"] == "PERMISSION_DENIED"
+
+
+def test_validate_image_file_allows_screenshot_dir_only_by_default(tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    shots = tmp_path / "user_data" / "mcp_screenshots"
+    shots.mkdir(parents=True)
+    shot = shots / "game_1.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\nDATA")
+    sibling = tmp_path / "user_data" / "other.png"
+    sibling.write_bytes(b"\x89PNG\r\n\x1a\nDATA")
+
+    default_ctx = ServerContext()
+    with patch.object(default_ctx, "bridge", return_value=_make_fake_bridge(project, shots)):
+        path, mime, err = helpers_mod.validate_image_file(default_ctx, str(shot))
+        assert err is None and path == shot.resolve() and mime == "image/png"
+        # Sibling outside mcp_screenshots remains blocked
+        _, _, err_sib = helpers_mod.validate_image_file(default_ctx, str(sibling))
+        assert err_sib is not None and err_sib["error"]["code"] == "PERMISSION_DENIED"
+
+    # Explicit --allowed-paths must NOT be widened with screenshot_dir
+    explicit_ctx = ServerContext(allowed_paths=[str(project)])
+    with patch.object(explicit_ctx, "bridge", return_value=_make_fake_bridge(project, shots)):
+        _, _, err_exp = helpers_mod.validate_image_file(explicit_ctx, str(shot))
+        assert err_exp is not None and err_exp["error"]["code"] == "PERMISSION_DENIED"
+
+
+def test_filesystem_asset_and_batch_enforce_check_path(tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    outside = tmp_path / "secret.txt"
+    outside.write_text("nope", encoding="utf-8")
+
+    class FakeMCP:
+        def __init__(self):
+            self.tools = {}
+
+        def tool(self, name, description):
+            def reg(fn):
+                self.tools[name] = fn
+                return fn
+
+            return reg
+
+    ctx = ServerContext(allowed_paths=[str(project)])
+    mcp = FakeMCP()
+    filesystem_mod.register_filesystem_tools(mcp, ctx)
+    asset_mod.register_asset_tools(mcp, ctx)
+    batch_mod.register_batch_tools(mcp, ctx)
+
+    with (
+        patch.object(ctx, "bridge", return_value=_make_fake_bridge(project)),
+        patch.object(ctx, "call") as mock_call,
+    ):
+        r_fs = asyncio.run(mcp.tools["godot_filesystem"]("read", {"path": str(outside)}))
+        r_trav = asyncio.run(mcp.tools["godot_filesystem"]("read", {"path": "res://../secret.txt"}))
+        r_ren = asyncio.run(
+            mcp.tools["godot_filesystem"]("rename", {"old_path": "res://a.gd", "new_path": str(outside)})
+        )
+        r_imp = asyncio.run(
+            mcp.tools["godot_asset"]("import", {"source_path": str(outside), "dest_path": "res://x.txt"})
+        )
+        r_batch = asyncio.run(
+            mcp.tools["godot_batch"](
+                "execute",
+                {"operations": [{"tool": "godot_filesystem", "action": "read", "params": {"path": str(outside)}}]},
+            )
+        )
+        mock_call.assert_not_called()
+
+    for res in (r_fs, r_trav, r_ren, r_imp):
+        assert res["ok"] is False and res["error"]["code"] == "PERMISSION_DENIED"
+    assert r_batch["ok"] is True
+    assert r_batch["results"][0]["ok"] is False
+    assert r_batch["results"][0]["error"]["code"] == "PERMISSION_DENIED"
+
+
 def test_path_tools_wire_through_confinement_helpers():
     """Guardrail so check_path / resolve_allowed_path cannot become dead code again."""
     tools_dir = Path(__file__).resolve().parent.parent / "src" / "open_godot_mcp" / "tools"
@@ -213,3 +308,6 @@ def test_path_tools_wire_through_confinement_helpers():
     assert "validate_image_file(" in nvidia_src
     assert "resolve_allowed_path(" in nvidia_src
     assert "resolve_allowed_path(" in (tools_dir / "export.py").read_text(encoding="utf-8")
+    assert "check_godot_path(" in (tools_dir / "filesystem.py").read_text(encoding="utf-8")
+    assert "check_godot_path(" in (tools_dir / "asset.py").read_text(encoding="utf-8")
+    assert "check_godot_path(" in (tools_dir / "batch.py").read_text(encoding="utf-8")

@@ -11,7 +11,7 @@ from fastmcp import FastMCP
 
 from ..context import ServerContext
 from ..utils.error_codes import fail, ok
-from ._helpers import make_tool, pop_instance_id
+from ._helpers import check_godot_path, make_tool, pop_instance_id
 
 
 def register_batch_tools(mcp: FastMCP, ctx: ServerContext) -> None:
@@ -42,6 +42,13 @@ def register_batch_tools(mcp: FastMCP, ctx: ServerContext) -> None:
                 return fail("INVALID_ARGUMENT", "Nested godot_batch is not allowed")
             if not isinstance(op_params, dict):
                 return fail("INVALID_ARGUMENT", "params must be a dict")
+            if tool in ("godot_filesystem", "godot_asset"):
+                keys = ("path", "old_path", "new_path") if tool == "godot_filesystem" else ("source_path", "dest_path", "save_path")
+                for key in keys:
+                    if op_params.get(key):
+                        err = check_godot_path(ctx, op_params[key])
+                        if err is not None:
+                            return err
             op_params = dict(op_params)
             op_params, iid = pop_instance_id(op_params)
             try:

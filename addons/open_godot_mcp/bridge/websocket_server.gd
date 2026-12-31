@@ -154,6 +154,7 @@ func _handle_handshake(peer: WebSocketPeer, id: Variant, params: Dictionary) -> 
 		"session_id": str(_next_id),
 		"godot_version": Engine.get_version_info()["string"],
 		"project_path": ProjectSettings.globalize_path("res://"),
+		"screenshot_dir": ProjectSettings.globalize_path("user://mcp_screenshots"),
 		"plugin_version": "0.1.0",
 		"auth_token": auth_token,
 	}

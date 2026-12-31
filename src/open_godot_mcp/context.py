@@ -127,11 +127,14 @@ class ServerContext:
             return fail("PERMISSION_DENIED", "godot_exec eval is disabled (--no-eval)")
         return None
 
-    def check_path(self, path: str) -> dict | None:
+    def check_path(self, path: str, *, extra_roots: list[str] | None = None) -> dict | None:
         """Verify *path* resolves under ``allowed_paths`` (or connected project root).
 
-        Fails closed when neither ``allowed_paths`` nor a connected Godot project
-        is configured.
+        Explicit ``allowed_paths`` (including an empty list) always overrides
+        defaults. When ``allowed_paths`` is ``None``, defaults to the connected
+        Godot project root plus any caller-supplied ``extra_roots`` (e.g.
+        ``user://mcp_screenshots`` for read-only image inputs). Fails closed if
+        no allowed root is available.
         """
         from pathlib import Path
 
@@ -141,19 +144,21 @@ class ServerContext:
             return fail("PERMISSION_DENIED", f"Invalid path {path!r}: {e}")
 
         roots: list[Path] = []
-        if self.allowed_paths:
-            for allowed in self.allowed_paths:
-                try:
-                    roots.append(Path(allowed).expanduser().resolve())
-                except (OSError, RuntimeError, ValueError):
-                    continue
+        if self.allowed_paths is not None:
+            candidates = list(self.allowed_paths)
         else:
+            candidates = []
             bridge = self.bridge()
             if bridge and getattr(bridge, "info", None) and bridge.info.project_path:
-                try:
-                    roots.append(Path(bridge.info.project_path).expanduser().resolve())
-                except (OSError, RuntimeError, ValueError):
-                    pass
+                candidates.append(bridge.info.project_path)
+            if extra_roots:
+                candidates.extend(extra_roots)
+
+        for allowed in candidates:
+            try:
+                roots.append(Path(allowed).expanduser().resolve())
+            except (OSError, RuntimeError, ValueError):
+                continue
 
         if not roots:
             return fail(

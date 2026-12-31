@@ -43,25 +43,60 @@ def _matches_image_magic(ext: str, header: bytes) -> bool:
     return False
 
 
-def resolve_allowed_path(ctx: ServerContext, raw: str) -> tuple[Path | None, dict | None]:
+def resolve_allowed_path(
+    ctx: ServerContext,
+    raw: str,
+    *,
+    extra_roots: list[str] | None = None,
+) -> tuple[Path | None, dict | None]:
     """Expand/resolve *raw* and enforce ``ctx.check_path`` confinement."""
+    err = ctx.check_path(raw, extra_roots=extra_roots)
+    if err:
+        return None, err
     try:
         resolved = Path(raw).expanduser().resolve()
     except (OSError, RuntimeError, ValueError) as e:
         return None, fail("PERMISSION_DENIED", f"Invalid path {raw!r}: {e}")
-    err = ctx.check_path(str(resolved))
-    if err:
-        return None, err
     return resolved, None
+
+
+def check_godot_path(ctx: ServerContext, raw: str) -> dict | None:
+    """Enforce ``ctx.check_path`` for tools accepting ``res://`` or host paths.
+
+    ``res://`` paths are checked for ``..`` segments and, when the bridge knows
+    ``project_path``, resolved under it and verified against ``check_path``.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    if raw.startswith("res://"):
+        rel = raw[len("res://") :]
+        parts = Path(rel.replace("\\", "/")).parts
+        if ".." in parts:
+            return fail("PERMISSION_DENIED", f"Path traversal not allowed in {raw!r}")
+        bridge = ctx.bridge()
+        project_path = bridge.info.project_path if bridge and getattr(bridge, "info", None) else ""
+        if project_path:
+            return ctx.check_path(str(Path(project_path) / rel))
+        return None
+    return ctx.check_path(raw)
 
 
 def validate_image_file(ctx: ServerContext, raw: str) -> tuple[Path | None, str | None, dict | None]:
     """Confine a local image input path and verify extension, size, and magic bytes.
 
+    When ``ctx.allowed_paths`` is ``None``, also allows reading from the
+    connected Godot bridge's ``user://mcp_screenshots`` directory so
+    ``godot_screenshot`` -> vision workflows work out of the box.
+
     Returns ``(resolved_path, mime_type, None)`` on success or
     ``(None, None, fail_dict)`` on failure.
     """
-    path, err = resolve_allowed_path(ctx, raw)
+    extra_roots: list[str] | None = None
+    bridge = ctx.bridge()
+    screenshot_dir = bridge.info.screenshot_dir if bridge and getattr(bridge, "info", None) else ""
+    if screenshot_dir:
+        extra_roots = [screenshot_dir]
+    path, err = resolve_allowed_path(ctx, raw, extra_roots=extra_roots)
     if err or path is None:
         return None, None, err
     if not path.is_file():

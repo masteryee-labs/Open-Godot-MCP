@@ -15,7 +15,7 @@ from fastmcp import FastMCP
 
 from ..context import ServerContext
 from ..utils.error_codes import fail, ok
-from ._helpers import make_simple_tool, make_tool
+from ._helpers import check_godot_path, make_simple_tool, make_tool, route_tool
 
 log = logging.getLogger(__name__)
 
@@ -60,12 +60,26 @@ def _godot_version(ctx: ServerContext) -> str:
 
 
 def register_filesystem_tools(mcp: FastMCP, ctx: ServerContext) -> None:
-    make_simple_tool(
+    @make_tool(
         mcp,
         ctx,
         "godot_filesystem",
         "File ops. Actions: list,read,search,create,delete,rename. path=res:// or absolute.",
     )
+    async def godot_filesystem(action: str, params: dict | None = None) -> dict:
+        params = params or {}
+        if action in ("list", "read", "create", "delete"):
+            if params.get("path"):
+                err = check_godot_path(ctx, params["path"])
+                if err is not None:
+                    return err
+        elif action == "rename":
+            for key in ("old_path", "new_path"):
+                if params.get(key):
+                    err = check_godot_path(ctx, params[key])
+                    if err is not None:
+                        return err
+        return await route_tool(ctx, "godot_filesystem", action, params)
 
     @make_tool(
         mcp,

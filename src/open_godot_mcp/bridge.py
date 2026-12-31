@@ -64,6 +64,7 @@ class BridgeInfo:
     session_id: str = ""
     godot_version: str = ""
     project_path: str = ""
+    screenshot_dir: str = ""
     plugin_version: str = ""
     auth_token: str = ""
 
@@ -178,6 +179,7 @@ class BridgeClient:
             session_id=result.get("session_id", ""),
             godot_version=result.get("godot_version", ""),
             project_path=result.get("project_path", ""),
+            screenshot_dir=result.get("screenshot_dir", ""),
             plugin_version=result.get("plugin_version", ""),
             auth_token=result.get("auth_token", ""),
         )
