@@ -3,6 +3,23 @@
 All notable changes to Open Godot MCP are documented here.
 One entry per release. Version truth = git history + this file.
 
+## [0.1.12] — 2026-12-31
+
+### Security
+
+- **強制執行路徑限制與圖片驗證（修復 `GHSA-r97c-9c23-7f69`，感謝 `@erangeps`）**：
+  - `context.py`：`ServerContext.check_path()` 改用 `expanduser().resolve()`（阻擋 `..`、`~` 與 symlink 逃逸）；未指定 `--allowed-paths` 時預設限制在連線的 Godot 專案根目錄，兩者皆無時 fail closed；明確傳入空清單 `allowed_paths=[]` 時全部拒絕。
+  - `tools/_helpers.py`：集中共用 `resolve_allowed_path()`、`check_godot_path()` 與 `validate_image_file()`；本機圖片輸入強制檢查副檔名（`.png`/`.jpg`/`.jpeg`/`.gif`/`.webp`/`.bmp`）、magic bytes 與 **20 MiB** 大小上限。
+  - `tools/agnes.py` & `tools/nvidia.py`：註冊時綁定 `ServerContext`；`agnes_vision`、`agnes_image_generate edit`、`agnes_video_generate create`、`nvidia_vision` 皆在讀取/上傳前驗證本機圖片；`nvidia_image_generate` 的 `output_path` 在呼叫 API 與 `mkdir` 前強制檢查 `guard_write` 與 `resolve_allowed_path`。
+  - `tools/export.py`：`godot_export export` 的 `dest_path` 在建目錄與呼叫 Godot 前強制通過 `resolve_allowed_path`。
+  - `tools/filesystem.py`、`tools/asset.py`、`tools/batch.py`：補齊 Python 側 `check_godot_path()` 檢查，攔截任意 host 路徑與 `res://` 內的 `..` 穿越（含 `godot_batch` 轉發路徑）。
+  - `bridge/websocket_server.gd` & `bridge.py`：handshake 新增精確 `screenshot_dir`（`user://mcp_screenshots`），僅在未設 `--allowed-paths` 且走 `validate_image_file()` 唯讀圖片輸入時放行，保留 `godot_screenshot` → vision 工作流。
+
+### Tests
+
+- 更新 `tests/test_agnes_tools.py` 明確傳入 `ctx`。
+- 新增 `tests/test_path_confinement.py`：涵蓋 fail-closed、預設專案根目錄、空 `allowed_paths=[]`、`..` 與 symlink 逃逸、圖片副檔名/magic/大小、`screenshot_dir` 唯讀範圍、`agnes`/`nvidia`/`export`/`filesystem`/`asset`/`batch` 阻擋與靜態接線防護檢查。
+
 ## [0.1.11] — 2026-12-30
 
 ### Added
