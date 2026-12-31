@@ -128,15 +128,42 @@ class ServerContext:
         return None
 
     def check_path(self, path: str) -> dict | None:
-        """If allowed_paths is set, verify *path* is under one of them."""
-        if self.allowed_paths is None:
-            return None
+        """Verify *path* resolves under ``allowed_paths`` (or connected project root).
+
+        Fails closed when neither ``allowed_paths`` nor a connected Godot project
+        is configured.
+        """
         from pathlib import Path
 
-        p = Path(path).resolve()
-        for allowed in self.allowed_paths:
+        try:
+            p = Path(path).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError) as e:
+            return fail("PERMISSION_DENIED", f"Invalid path {path!r}: {e}")
+
+        roots: list[Path] = []
+        if self.allowed_paths:
+            for allowed in self.allowed_paths:
+                try:
+                    roots.append(Path(allowed).expanduser().resolve())
+                except (OSError, RuntimeError, ValueError):
+                    continue
+        else:
+            bridge = self.bridge()
+            if bridge and getattr(bridge, "info", None) and bridge.info.project_path:
+                try:
+                    roots.append(Path(bridge.info.project_path).expanduser().resolve())
+                except (OSError, RuntimeError, ValueError):
+                    pass
+
+        if not roots:
+            return fail(
+                "PERMISSION_DENIED",
+                "No allowed_paths configured and no Godot project connected",
+            )
+
+        for root in roots:
             try:
-                p.relative_to(Path(allowed).resolve())
+                p.relative_to(root)
                 return None
             except ValueError:
                 continue

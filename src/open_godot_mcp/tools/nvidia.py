@@ -24,13 +24,13 @@ import os
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 from fastmcp import FastMCP
 
 from ..agnes_config import get_api_keys, load_config
 from ..context import ServerContext
 from ..utils.error_codes import fail, ok
+from ._helpers import guard_write, resolve_allowed_path, validate_image_file
 
 log = logging.getLogger(__name__)
 
@@ -125,19 +125,25 @@ def _call_with_retry(
     return fail(last_err[0], last_err[1]) if last_err else fail("RATE_LIMITED", "NVIDIA rate limit exhausted")
 
 
-def _image_to_b64_data_uri(image_path: str) -> str:
+def _image_to_b64_data_uri(image_path: str, mime: str | None = None) -> str:
     """Read a local image file and return a base64 data URI."""
     with open(image_path, "rb") as f:
         b64 = base64.b64encode(f.read()).decode("ascii")
-    ext = os.path.splitext(image_path)[1].lower().lstrip(".")
-    mime = "image/png" if ext in ("png",) else f"image/{ext or 'png'}"
+    if mime is None:
+        ext = os.path.splitext(image_path)[1].lower().lstrip(".")
+        mime = "image/png" if ext in ("png", "") else f"image/{ext}"
     return f"data:{mime};base64,{b64}"
 
 
 # ---- tool: nvidia_vision ----
 
 
-async def _nvidia_vision(action: str, params: dict | None = None) -> dict:
+async def _nvidia_vision(
+    action: str,
+    params: dict | None = None,
+    *,
+    ctx: ServerContext | None = None,
+) -> dict:
     params = params or {}
     cfg = _nvidia_cfg()
     if not cfg.get("enabled") or not cfg.get("vision"):
@@ -156,10 +162,12 @@ async def _nvidia_vision(action: str, params: dict | None = None) -> dict:
         if image.startswith(("http://", "https://")):
             img_url = image
         else:
-            p = Path(image)
-            if not p.is_file():
-                return fail("INVALID_ARGUMENT", f"Image file not found: {image}")
-            img_url = _image_to_b64_data_uri(image)
+            effective_ctx = ctx if ctx is not None else ServerContext()
+            p, mime, err = validate_image_file(effective_ctx, image)
+            if err is not None:
+                return err
+            assert p is not None
+            img_url = _image_to_b64_data_uri(str(p), mime=mime)
         payload = {
             "model": model,
             "messages": [
@@ -192,7 +200,12 @@ async def _nvidia_vision(action: str, params: dict | None = None) -> dict:
 # ---- tool: nvidia_image_generate (FLUX) ----
 
 
-async def _nvidia_image_generate(action: str, params: dict | None = None) -> dict:
+async def _nvidia_image_generate(
+    action: str,
+    params: dict | None = None,
+    *,
+    ctx: ServerContext | None = None,
+) -> dict:
     params = params or {}
     cfg = _nvidia_cfg()
     if not cfg.get("enabled") or not cfg.get("image_generate"):
@@ -212,6 +225,17 @@ async def _nvidia_image_generate(action: str, params: dict | None = None) -> dic
         height = int(params.get("height", 576))
         seed = int(params.get("seed", 42))
         payload = {"prompt": prompt, "width": width, "height": height, "seed": seed}
+        # Optional: save to output_path (validated before API call)
+        effective_ctx = ctx if ctx is not None else ServerContext()
+        out_path = None
+        if params.get("output_path"):
+            blocked = guard_write(effective_ctx)
+            if blocked:
+                return blocked
+            out_path, err = resolve_allowed_path(effective_ctx, params["output_path"])
+            if err is not None:
+                return err
+            assert out_path is not None
         result = await asyncio.to_thread(
             _call_with_retry, url, api_keys, payload, {"Accept": "application/json"}
         )
@@ -226,14 +250,12 @@ async def _nvidia_image_generate(action: str, params: dict | None = None) -> dic
             if arts:
                 b64 = arts[0].get("base64", "")
                 finish = arts[0].get("finishReason", "?")
-        # Optional: save to output_path
         saved = None
-        if b64 and params.get("output_path"):
+        if b64 and out_path is not None:
             try:
-                out = Path(params["output_path"])
-                out.parent.mkdir(parents=True, exist_ok=True)
-                out.write_bytes(base64.b64decode(b64))
-                saved = str(out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(base64.b64decode(b64))
+                saved = str(out_path)
             except Exception as e:
                 log.warning("nvidia_image_generate save failed: %s", e)
         return ok(base64=b64, finish_reason=finish, model=model, width=width, height=height, saved=saved)
@@ -270,4 +292,12 @@ def register_nvidia_tools(mcp: FastMCP, ctx: ServerContext, only: set[str] | Non
             continue
         fn = _TOOL_FNS[name]
         desc = _TOOL_DESCRIPTIONS[name]
-        mcp.tool(name=name, description=desc)(fn)
+
+        def _make_handler(tool_fn):
+            async def _handler(action: str, params: dict | None = None) -> dict:
+                result: dict = await tool_fn(action, params, ctx=ctx)
+                return result
+
+            return _handler
+
+        mcp.tool(name=name, description=desc)(_make_handler(fn))

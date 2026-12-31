@@ -12,13 +12,12 @@ import asyncio
 import logging
 import os
 import shutil
-from pathlib import Path
 
 from fastmcp import FastMCP
 
 from ..context import ServerContext
 from ..utils.error_codes import fail, ok
-from ._helpers import guard_write, make_tool
+from ._helpers import guard_write, make_tool, resolve_allowed_path
 
 log = logging.getLogger(__name__)
 
@@ -70,7 +69,10 @@ def register_export_tools(mcp: FastMCP, ctx: ServerContext) -> None:
                     "NOT_FOUND",
                     "Godot executable not found (set GODOT_BIN or add to PATH)",
                 )
-            dest = Path(dest_path)
+            dest, err = resolve_allowed_path(ctx, dest_path)
+            if err is not None:
+                return err
+            assert dest is not None
             dest.parent.mkdir(parents=True, exist_ok=True)
             # Use --export-release for production builds.
             # Godot CLI: godot --headless --export-release <preset> <dest> --path <project>

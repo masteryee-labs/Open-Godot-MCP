@@ -10,11 +10,83 @@ from __future__ import annotations
 import functools
 import json
 from collections.abc import Callable
+from pathlib import Path
 
 from fastmcp import FastMCP
 
 from ..context import ServerContext
 from ..utils.error_codes import fail
+
+MAX_IMAGE_BYTES = 20 * 1024 * 1024  # 20 MiB
+
+_IMAGE_MIME_BY_EXT: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+}
+
+
+def _matches_image_magic(ext: str, header: bytes) -> bool:
+    if ext == ".png":
+        return header.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in (".jpg", ".jpeg"):
+        return header.startswith(b"\xff\xd8\xff")
+    if ext == ".gif":
+        return header.startswith((b"GIF87a", b"GIF89a"))
+    if ext == ".webp":
+        return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+    if ext == ".bmp":
+        return header.startswith(b"BM")
+    return False
+
+
+def resolve_allowed_path(ctx: ServerContext, raw: str) -> tuple[Path | None, dict | None]:
+    """Expand/resolve *raw* and enforce ``ctx.check_path`` confinement."""
+    try:
+        resolved = Path(raw).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError) as e:
+        return None, fail("PERMISSION_DENIED", f"Invalid path {raw!r}: {e}")
+    err = ctx.check_path(str(resolved))
+    if err:
+        return None, err
+    return resolved, None
+
+
+def validate_image_file(ctx: ServerContext, raw: str) -> tuple[Path | None, str | None, dict | None]:
+    """Confine a local image input path and verify extension, size, and magic bytes.
+
+    Returns ``(resolved_path, mime_type, None)`` on success or
+    ``(None, None, fail_dict)`` on failure.
+    """
+    path, err = resolve_allowed_path(ctx, raw)
+    if err or path is None:
+        return None, None, err
+    if not path.is_file():
+        return None, None, fail("INVALID_ARGUMENT", f"Image file not found: {raw}")
+    ext = path.suffix.lower()
+    mime = _IMAGE_MIME_BY_EXT.get(ext)
+    if mime is None:
+        allowed = ", ".join(sorted(_IMAGE_MIME_BY_EXT))
+        return None, None, fail("INVALID_ARGUMENT", f"Unsupported image extension {ext!r} (allowed: {allowed})")
+    try:
+        size = path.stat().st_size
+        if size <= 0:
+            return None, None, fail("INVALID_ARGUMENT", f"Image file is empty: {raw}")
+        if size > MAX_IMAGE_BYTES:
+            return None, None, fail(
+                "INVALID_ARGUMENT",
+                f"Image file too large ({size} bytes; max {MAX_IMAGE_BYTES} bytes)",
+            )
+        with path.open("rb") as f:
+            header = f.read(16)
+    except OSError as e:
+        return None, None, fail("INVALID_ARGUMENT", f"Failed to read image file {raw!r}: {e}")
+    if not _matches_image_magic(ext, header):
+        return None, None, fail("INVALID_ARGUMENT", f"File content does not match image extension {ext!r}")
+    return path, mime, None
 
 # The published signature for every tool. Kept explicit because functools.wraps
 # would otherwise copy an untyped lambda's signature over the wrapper's own.

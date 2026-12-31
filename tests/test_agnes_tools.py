@@ -112,21 +112,23 @@ def test_agnes_vision_url_passthrough(isolated_config):
 
 def test_agnes_vision_local_file_uploads_via_uguu(isolated_config, tmp_path):
     _write_cfg(isolated_config, agnes={"enabled": True, "api_keys": ["k"], "vision": True})
+    ctx = ServerContext(allowed_paths=[str(tmp_path)])
     img = tmp_path / "shot.png"
     img.write_bytes(b"\x89PNG\r\n\x1a\n")  # minimal PNG header
     fake_resp = {"choices": [{"message": {"content": "described"}}]}
     with patch.object(agnes_mod, "_upload_uguu", return_value="https://n.uguu.se/abc.png"), \
          patch.object(agnes_mod, "_call_with_retry", return_value={"ok": True, "response": fake_resp}):
-        result = asyncio.run(agnes_mod._agnes_vision("analyze", {"image": str(img)}))
+        result = asyncio.run(agnes_mod._agnes_vision("analyze", {"image": str(img)}, ctx=ctx))
     assert result["ok"] is True
     assert result["image_url"] == "https://n.uguu.se/abc.png"
 
 
-def test_agnes_vision_missing_file(isolated_config):
+def test_agnes_vision_missing_file(isolated_config, tmp_path):
     _write_cfg(isolated_config, agnes={"enabled": True, "api_keys": ["k"], "vision": True})
-    result = asyncio.run(agnes_mod._agnes_vision("analyze", {"image": "/nope/missing.png"}))
+    ctx = ServerContext(allowed_paths=[str(tmp_path)])
+    result = asyncio.run(agnes_mod._agnes_vision("analyze", {"image": str(tmp_path / "missing.png")}, ctx=ctx))
     assert result["ok"] is False
-    assert result["error"]["code"] in ("INVALID_ARGUMENT", "UPLOAD_FAILED")
+    assert result["error"]["code"] == "INVALID_ARGUMENT"
 
 
 def test_agnes_429_retries_then_rate_limited(isolated_config):
@@ -181,26 +183,28 @@ def test_agnes_429_key_rotation(isolated_config):
 
 def test_nvidia_vision_base64_local_file(isolated_config, tmp_path):
     _write_cfg(isolated_config, nvidia={"enabled": True, "api_keys": ["k"], "vision": True})
+    ctx = ServerContext(allowed_paths=[str(tmp_path)])
     img = tmp_path / "shot.png"
     img.write_bytes(b"\x89PNG\r\n\x1a\nfake")
     fake_resp = {"choices": [{"message": {"content": "described via nvidia"}}]}
     with patch.object(nvidia_mod, "_call_with_retry", return_value={"ok": True, "response": fake_resp}):
-        result = asyncio.run(nvidia_mod._nvidia_vision("analyze", {"image": str(img)}))
+        result = asyncio.run(nvidia_mod._nvidia_vision("analyze", {"image": str(img)}, ctx=ctx))
     assert result["ok"] is True
     assert result["content"] == "described via nvidia"
 
 
 def test_nvidia_image_generate_saves_to_disk(isolated_config, tmp_path):
     _write_cfg(isolated_config, nvidia={"enabled": True, "api_keys": ["k"], "image_generate": True})
+    ctx = ServerContext(allowed_paths=[str(tmp_path)])
     import base64 as b64
     fake_resp = {"artifacts": [{"base64": b64.b64encode(b"PNGDATA").decode(), "finishReason": "SUCCESS"}]}
     out = tmp_path / "out" / "gen.png"
     with patch.object(nvidia_mod, "_call_with_retry", return_value={"ok": True, "response": fake_resp}):
         result = asyncio.run(
-            nvidia_mod._nvidia_image_generate("generate", {"prompt": "a cat", "output_path": str(out)})
+            nvidia_mod._nvidia_image_generate("generate", {"prompt": "a cat", "output_path": str(out)}, ctx=ctx)
         )
     assert result["ok"] is True
-    assert result["saved"] == str(out)
+    assert result["saved"] == str(out.resolve())
     assert out.read_bytes() == b"PNGDATA"
 
 

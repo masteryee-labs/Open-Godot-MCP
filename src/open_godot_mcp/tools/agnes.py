@@ -36,13 +36,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from pathlib import Path
 
 from fastmcp import FastMCP
 
 from ..agnes_config import get_api_keys, load_config
 from ..context import ServerContext
 from ..utils.error_codes import fail, ok
+from ._helpers import validate_image_file
 
 log = logging.getLogger(__name__)
 
@@ -210,18 +210,18 @@ def _upload_uguu(file_path: str, timeout: int = UGUU_TIMEOUT) -> str:
     return url
 
 
-def _resolve_image_to_url(image: str) -> tuple[str | None, dict | None]:
-    """Accept image_path or image_url. If local path, upload to uguu.se.
+def _resolve_image_to_url(image: str, ctx: ServerContext) -> tuple[str | None, dict | None]:
+    """Accept image_path or image_url. If local path, validate and upload to uguu.se.
 
     Returns (url, None) on success or (None, fail_dict) on failure.
     """
     if image.startswith(("http://", "https://")):
         return image, None
-    p = Path(image)
-    if not p.is_file():
-        return None, fail("INVALID_ARGUMENT", f"Image file not found: {image}")
+    p, _mime, err = validate_image_file(ctx, image)
+    if err or p is None:
+        return None, err
     try:
-        url = _upload_uguu(image)
+        url = _upload_uguu(str(p))
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -237,7 +237,12 @@ def _resolve_image_to_url(image: str) -> tuple[str | None, dict | None]:
 # ---- tool: agnes_vision ----
 
 
-async def _agnes_vision(action: str, params: dict | None = None) -> dict:
+async def _agnes_vision(
+    action: str,
+    params: dict | None = None,
+    *,
+    ctx: ServerContext | None = None,
+) -> dict:
     params = params or {}
     cfg = _agnes_cfg()
     if not cfg.get("enabled") or not cfg.get("vision"):
@@ -253,7 +258,7 @@ async def _agnes_vision(action: str, params: dict | None = None) -> dict:
         question = params.get("question") or "Describe this image in detail."
         if not image:
             return fail("INVALID_ARGUMENT", "Required: image (local path or public URL)")
-        url, err = _resolve_image_to_url(image)
+        url, err = _resolve_image_to_url(image, ctx if ctx is not None else ServerContext())
         if err:
             return err
         payload = {
@@ -289,7 +294,12 @@ async def _agnes_vision(action: str, params: dict | None = None) -> dict:
 # ---- tool: agnes_image_generate ----
 
 
-async def _agnes_image_generate(action: str, params: dict | None = None) -> dict:
+async def _agnes_image_generate(
+    action: str,
+    params: dict | None = None,
+    *,
+    ctx: ServerContext | None = None,
+) -> dict:
     params = params or {}
     cfg = _agnes_cfg()
     if not cfg.get("enabled") or not cfg.get("image_generate"):
@@ -322,7 +332,7 @@ async def _agnes_image_generate(action: str, params: dict | None = None) -> dict
         image = params.get("image") or params.get("image_path") or params.get("image_url")
         if not prompt or not image:
             return fail("INVALID_ARGUMENT", "Required: prompt, image (path or URL)")
-        url, err = _resolve_image_to_url(image)
+        url, err = _resolve_image_to_url(image, ctx if ctx is not None else ServerContext())
         if err:
             return err
         size = params.get("size", "1024x1024")
@@ -347,7 +357,12 @@ async def _agnes_image_generate(action: str, params: dict | None = None) -> dict
 # ---- tool: agnes_video_generate (async task API) ----
 
 
-async def _agnes_video_generate(action: str, params: dict | None = None) -> dict:
+async def _agnes_video_generate(
+    action: str,
+    params: dict | None = None,
+    *,
+    ctx: ServerContext | None = None,
+) -> dict:
     params = params or {}
     cfg = _agnes_cfg()
     if not cfg.get("enabled") or not cfg.get("video_generate"):
@@ -376,7 +391,7 @@ async def _agnes_video_generate(action: str, params: dict | None = None) -> dict
             payload["seed"] = int(params["seed"])
         # image-to-video: optional single image URL
         if params.get("image"):
-            url, err = _resolve_image_to_url(params["image"])
+            url, err = _resolve_image_to_url(params["image"], ctx if ctx is not None else ServerContext())
             if err:
                 return err
             payload["image"] = url
@@ -443,4 +458,12 @@ def register_agnes_tools(mcp: FastMCP, ctx: ServerContext, only: set[str] | None
             continue
         fn = _TOOL_FNS[name]
         desc = _TOOL_DESCRIPTIONS[name]
-        mcp.tool(name=name, description=desc)(fn)
+
+        def _make_handler(tool_fn):
+            async def _handler(action: str, params: dict | None = None) -> dict:
+                result: dict = await tool_fn(action, params, ctx=ctx)
+                return result
+
+            return _handler
+
+        mcp.tool(name=name, description=desc)(_make_handler(fn))
